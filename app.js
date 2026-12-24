@@ -433,17 +433,28 @@ async function callGemini(input, json, signal) {
   if (!c.gkey) throw { code: "no_key" };
   if (!c.gmodel) throw { code: "no_model" };
   const turns = toTurns(input).map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/${c.gmodel}:generateContent`, {
+  const send = jsonMode => fetch(`https://generativelanguage.googleapis.com/v1beta/${c.gmodel}:generateContent`, {
     method: "POST", signal, headers: { "Content-Type": "application/json", "x-goog-api-key": c.gkey },
-    body: JSON.stringify({ contents: turns, ...(json ? { generationConfig: { responseMimeType: "application/json" } } : {}) })
+    body: JSON.stringify({ contents: turns, ...(jsonMode ? { generationConfig: { responseMimeType: "application/json" } } : {}) })
   });
-  const d = await r.json().catch(() => ({}));
+  let r = await send(json), d = await r.json().catch(() => ({}));
+  // Some models (e.g. Gemma) have no JSON mode: ask again without it; the prompt already demands JSON.
+  if (json && r.status === 400 && /json mode|response_?mime_?type|mime type/i.test(d.error?.message || "")) { r = await send(false); d = await r.json().catch(() => ({})); }
   if (!r.ok) throw { code: r.status === 429 ? "rate_limited" : "provider", message: d.error?.message || "Gemini returned " + r.status };
   const cand = d.candidates?.[0];
   const text = (cand?.content?.parts || []).map(p => p.text || "").join("");
   if (!text) throw { code: cand?.finishReason === "SAFETY" ? "refused" : "empty_completion" };
   return { text, truncated: cand?.finishReason === "MAX_TOKENS" };
 }
+// Only general text models can build a guide: Gemini and Gemma chat models, not agents, image, audio or embedding models.
+const goodModel = m => /^models\/(gemini|gemma)-\d/i.test(m.name) && arr(m.supportedGenerationMethods).includes("generateContent") &&
+  !/embed|image|imagen|vision-only|tts|audio|native|live|robotics|computer|aqa|agent|antigravity|research|veo|lyria|banana|learnlm|thinking-exp/i.test(m.name);
+// Prefer the newest stable Flash model: fast, generous free quota, long context.
+const score = m => {
+  const n = m.name.replace("models/", ""), v = parseFloat((n.match(/^(?:gemini|gemma)-(\d+(?:\.\d+)?)/i) || [])[1] || 0);
+  return v * 10 + (/^gemini/i.test(n) ? 5 : 0) + (/flash/i.test(n) && !/lite/i.test(n) ? 4 : /lite/i.test(n) ? 1 : /pro/i.test(n) ? 2 : 0)
+    - (/preview|exp/i.test(n) ? 3 : 0) - (/-\d{3}$|latest/i.test(n) ? 0.5 : 0);
+};
 function freeSample() {
   const run = async (input, opts = {}, json) => {
     try {
@@ -469,11 +480,12 @@ function initSettings() {
   if (IN_CLAUDE) return;
   $("free").classList.remove("hide");
   $("depth").classList.add("hide"); document.querySelector('label[for=depth]').classList.add("hide");
-  if (!cfg().gkey) $("new").classList.remove("hide");
+  if (!cfg().gkey || !cfg().gmodel) $("new").classList.remove("hide");
   const c = cfg();
   $("gkey").value = c.gkey;
   const opt = (sel, list, cur) => { $(sel).innerHTML = list.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join(""); if (cur && list.some(m => m.id === cur)) $(sel).value = cur; };
-  if (c.gmodel) opt("gmodel", [{ id: c.gmodel, name: c.gmodel.replace("models/", "") }], c.gmodel);
+  if (c.gmodel && goodModel({ name: c.gmodel, supportedGenerationMethods: ["generateContent"] })) opt("gmodel", [{ id: c.gmodel, name: c.gmodel.replace("models/", "") }], c.gmodel);
+  else if (c.gmodel) { store.set("pg.cfg", { ...c, gmodel: "" }); $("new").classList.remove("hide"); $("gstate").textContent = "Press Load models to pick a model that can build guides."; }
   const save = () => store.set("pg.cfg", { gkey: $("gkey").value.trim(), gmodel: $("gmodel").value });
   ["gkey", "gmodel"].forEach(id => $(id).addEventListener("change", save));
   $("gforget").onclick = () => { $("gkey").value = ""; save(); $("gstate").textContent = "Key removed from this browser."; };
@@ -483,12 +495,11 @@ function initSettings() {
       const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": cfg().gkey } });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error?.message || "Key not accepted");
-      const ok = arr(d.models).filter(m => arr(m.supportedGenerationMethods).includes("generateContent") && !/embed|image|tts|audio|live|robotics|computer|aqa/i.test(m.name));
-      const score = m => { const v = parseFloat((m.name.match(/(\d+(\.\d+)?)/) || [])[1] || 0); return v * 10 + (/flash/i.test(m.name) && !/lite/i.test(m.name) ? 3 : /lite/i.test(m.name) ? 1 : 0) - (/preview|exp/i.test(m.name) ? 0.5 : 0); };
+      const ok = arr(d.models).filter(goodModel);
       ok.sort((a, b) => score(b) - score(a));
       opt("gmodel", ok.map(m => ({ id: m.name, name: (m.displayName || m.name) + (m.inputTokenLimit ? ` (${Math.round(m.inputTokenLimit / 1000)}k context)` : "") })), cfg().gmodel || ok[0]?.name);
       save();
-      $("gstate").textContent = `Key works. ${ok.length} models found; picked a fast one. If a build says the model isn't free, pick a "Flash" model.`;
+      $("gstate").textContent = ok.length ? `Key works. Picked ${ok[0].displayName || ok[0].name.replace("models/", "")}, the newest Flash model, which suits this best. If a build says you're over the free quota, pick another Flash model.` : "Your key works, but no suitable text model was found for it.";
     } catch (e) { $("gstate").textContent = "Couldn't load models: " + e.message; }
   };
 

@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper Grasp</title>
+<meta name="claude:search" content="A study tool that turns a research paper PDF into a learning guide you can read instead of the paper. It builds a mind map, a glossary in learning order, a deduplicated walkthrough that keeps every equation and number, self-test questions, flashcards and a spaced review plan. Clean journal-style page with an ultramarine header and serif headings. Also known as a paper summarizer, study guide generator or research reading assistant.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Spectral:ital,wght@0,400;0,500;1,400&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ebebf3);--mute:light-dark(#5b6070,#a3a7ba);--line:light-dark(#e3e5ec,#262a3d);--soft:light-dark(#f4f5f9,#151829);--acc:light-dark(#1d2bd8,#8c97ff);--band:#1d2bd8;--ok:light-dark(#0f7a4f,#5fd39d);--bad:light-dark(#c2362b,#ff8a7a);--serif:Spectral,Georgia,serif;--sans:Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);overflow-x:clip}
+h1,h2,h3{font-family:var(--serif);font-weight:500;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,4.6vw,52px)}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:6px}
+h3{font-size:21px}
+p{margin:0 0 10px}
+a{color:var(--acc)}
+button,select,input,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+:root[data-theme=dark] button.pri{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) button.pri{color:#0d0e18}}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,textarea,select{font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:10px 12px;width:100%}
+textarea{min-height:120px;resize:vertical}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}code{overflow-wrap:anywhere}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.mute{color:var(--mute)}
+.small{font-size:14px}
+.hide{display:none!important}
+
+/* top bar */
+#top{background:var(--band);color:#fff;padding:10px max(5vw,16px);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#top b{font-family:var(--serif);font-size:24px;font-weight:500;margin-right:auto}
+#top button,#top select{background:transparent;color:#fff;border-color:rgba(255,255,255,.45)}
+#top select{width:auto;max-width:260px;min-height:44px}
+#top select option{color:#14110f;background:#fff}
+#top button.pri{background:#fff;color:#1d2bd8;border-color:#fff}
+
+/* new paper panel */
+#new{background:var(--soft);border-bottom:1px solid var(--line)}
+#new .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+@media(max-width:760px){#new .grid{grid-template-columns:minmax(0,1fr)}}
+#drop{border:2px dashed var(--acc);border-radius:14px;padding:28px;text-align:center;background:var(--bg);display:grid;gap:10px;place-items:center;min-height:180px}
+#drop.over{background:color-mix(in srgb,var(--acc) 10%,var(--bg))}
+#drop label{color:var(--acc);font-weight:600;cursor:pointer;text-decoration:underline}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#status{margin-top:14px}
+.step{display:flex;gap:10px;align-items:center;padding:4px 0}
+.step i{width:10px;height:10px;border-radius:50%;background:var(--line);flex:none}
+.step.run i{background:var(--acc);animation:pulse 1s infinite alternate}
+.step.done i{background:var(--ok)}
+.step.err i{background:var(--bad)}
+@keyframes pulse{to{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.step.run i{animation:none}}
+
+/* hero */
+#hero{padding-bottom:20px}#hero .grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:end}
+@media(max-width:860px){#hero .grid{grid-template-columns:minmax(0,1fr)}}
+#hero .meta{color:var(--mute);margin:10px 0 18px}
+#gist{font-family:var(--serif);font-size:clamp(20px,2.2vw,25px);line-height:1.35;margin-bottom:14px}
+.stats{display:flex;gap:18px 24px;flex-wrap:wrap;margin-top:14px}
+.stats div{font-size:14px;color:var(--mute)}
+.stats b{display:block;font-family:var(--serif);font-weight:500;font-size:30px;color:var(--acc);line-height:1.1}
+.facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:22px 32px}
+.facts h3{font-family:var(--sans);font-size:14px;font-weight:600;color:var(--mute);margin-bottom:2px}
+.steps{list-style:none;padding:0;margin:0;display:grid;gap:8px;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:30px minmax(0,1fr);gap:8px}
+.steps li::before{content:counter(s);width:26px;height:26px;border-radius:50%;background:var(--acc);color:var(--bg);display:grid;place-items:center;font-size:13px;font-weight:600}
+ul.plain{margin:0;padding-left:20px}
+ul.plain li{margin-bottom:4px}
+
+/* nav */
+#nav{position:sticky;top:0;z-index:5;background:var(--bg);border-block:1px solid var(--line);display:flex;gap:4px;padding:6px max(5vw,16px);white-space:nowrap}
+#nav a{flex:none;padding:10px 12px;border-radius:8px;text-decoration:none;color:var(--ink);font-size:15px}
+#nav a:hover{background:var(--soft)}
+#nav a.on{color:var(--acc);font-weight:600}
+@media(max-width:900px){#nav{position:static}}
+section.band{border-bottom:1px solid var(--line)}
+.lead{color:var(--mute);max-width:70ch;margin-bottom:20px}
+.pending{color:var(--mute);font-style:italic}
+
+/* map */
+#mapbox{border:1px solid var(--line);border-radius:14px;background:var(--soft)}
+#map{display:block}
+#map text{font-family:var(--sans);font-size:13px;fill:var(--ink)}
+#map .node{cursor:pointer}
+#map .node:focus{outline:none}
+#map .node:focus rect,#map .node:hover rect{stroke-width:2.5}
+#map .ctr text{font-family:var(--serif);font-size:17px;fill:#fff}
+#mapdet{margin-top:14px;min-height:56px;padding:14px 18px;border-left:4px solid var(--acc);background:var(--soft);border-radius:0 10px 10px 0}
+#links{display:grid;gap:6px;margin-top:18px}
+#links div{font-size:15px}
+#links em{color:var(--acc);font-style:normal}
+
+/* cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
+.card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--bg)}
+.card h3{margin-bottom:6px}
+.card .an{color:var(--mute);font-style:italic;font-family:var(--serif);font-size:17px}
+.card .fx{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:15px;overflow-x:auto}
+.needs{font-size:13px;color:var(--mute);margin-top:6px}
+
+/* prequestions + checks */
+.pq{display:grid;gap:14px;max-width:860px}
+.qa{border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.qa .q{font-weight:600;margin-bottom:8px}
+.qa .ans{margin-top:10px;padding:10px 12px;background:var(--soft);border-radius:8px}
+.qa .row input{flex:1 1 220px}
+
+/* walkthrough */
+.seg{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:24px;padding:26px 0;border-top:1px solid var(--line)}
+.seg:first-of-type{border-top:0}
+@media(max-width:860px){.seg{grid-template-columns:minmax(0,1fr)}}
+.seg .where{font-size:13px;color:var(--mute)}
+.seg .big{font-family:var(--serif);font-size:21px;line-height:1.35;margin:6px 0 10px}
+.tech{margin:12px 0;border-left:3px solid var(--acc);padding:4px 0 4px 14px;display:grid;gap:8px}
+.tech .k{font-size:13px;color:var(--mute)}
+.tech .eq{overflow-x:auto;padding:4px 0}
+.side{display:grid;gap:12px;align-content:start}
+.side .box{background:var(--soft);border-radius:10px;padding:12px 14px;font-size:15px}
+.side .box b{display:block;font-size:13px;color:var(--mute);font-weight:600;margin-bottom:2px}
+.got{display:flex;gap:8px;align-items:center;min-height:44px;cursor:pointer}
+.got input{width:20px;height:20px}
+#walkbar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0 4px}
+#walkbar i{display:block;height:100%;background:var(--acc);width:0}
+
+/* evidence */
+.res{display:grid;gap:14px}
+.res .r{display:grid;grid-template-columns:minmax(0,1.2fr) auto minmax(0,2fr);gap:16px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:12px}
+@media(max-width:700px){.res .r{grid-template-columns:minmax(0,1fr)}}
+.res .v{font-family:var(--serif);font-size:34px;color:var(--acc)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;margin-top:28px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:14px}
+#ledq{max-width:360px;margin:10px 0}
+
+/* recall */
+.quiz{display:grid;gap:16px;max-width:860px}
+.opts{display:grid;gap:8px;margin-top:8px}
+.opts button{text-align:left;padding:10px 14px;height:auto}
+.opts button.right{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,var(--bg))}
+.opts button.wrong{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,var(--bg))}
+.lvl{font-size:13px;color:var(--mute)}
+#fc{max-width:620px}
+#fcard{min-height:190px;border:1px solid var(--line);border-radius:14px;display:grid;place-items:center;text-align:center;padding:24px;font-family:var(--serif);font-size:22px;line-height:1.35;cursor:pointer;background:var(--soft);overflow-x:auto}
+#fcard.back{background:var(--bg);border-color:var(--acc)}
+#recfb .got-list li{color:var(--ok)}
+.fb h3{font-family:var(--sans);font-size:15px;font-weight:600;margin:12px 0 4px}
+
+/* review */
+.sched{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:12px}
+.sched div{border:1px solid var(--line);border-radius:12px;padding:14px}
+.sched div.due{border-color:var(--acc);border-width:2px}
+.sched div.done{opacity:.6}
+.sched b{font-family:var(--serif);font-size:22px;font-weight:500;display:block}
+
+/* ask */
+#chat{display:grid;gap:10px;max-width:860px;margin-bottom:12px}
+.msg{padding:10px 14px;border-radius:10px;white-space:pre-wrap}
+.msg.u{background:var(--soft);justify-self:end;max-width:85%}
+.msg.a{border:1px solid var(--line)}
+
+details.sci summary{cursor:pointer;font-family:var(--serif);font-size:24px;min-height:44px}
+.sci ul{max-width:80ch}
+.err{color:var(--bad)}
+#note{background:color-mix(in srgb,var(--acc) 10%,var(--bg));border:1px solid var(--acc);border-radius:10px;padding:10px 14px;margin-bottom:14px}
+
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header id="top">
+  <b>Paper Grasp</b>
+  <select id="lib" aria-label="Your guides"></select>
+  <button id="newbtn" class="pri">New paper</button>
+</header>
+
+<section id="new" class="band hide" aria-label="Add a paper">
+  <div class="wrap">
+    <h2>Turn a paper into a learning guide</h2>
+    <p class="lead">Drop a PDF or paste the text. The AI reads the whole paper, keeps every equation and number, removes the repetition, and lays it out in the order your memory takes it in best.</p>
+    <div id="note" class="hide"></div>
+    <details id="free" class="hide" open style="margin-bottom:18px">
+      <summary style="cursor:pointer;min-height:44px;font-weight:600">Gemini settings (free)</summary>
+      <div id="gset" class="small">
+        <p class="mute">Get a free key at <a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a>, paste it here, then press Load models. Your key is saved only in this browser and sent only to Google. On the free tier Google may use what you send to improve its products and people may review it, so avoid unpublished work.</p>
+        <div class="row"><input id="gkey" type="password" autocomplete="off" placeholder="Gemini API key" aria-label="Gemini API key" style="flex:1 1 260px"><button id="gload">Load models</button><button id="gforget">Forget key</button></div>
+        <div class="row" style="margin-top:8px"><label for="gmodel" class="mute">Model</label><select id="gmodel" style="flex:1 1 260px"></select></div>
+        <p id="gstate" class="mute" aria-live="polite" style="margin-top:6px"></p>
+      </div>
+    </details>
+    <div class="grid">
+      <div id="drop">
+        <div>Drop a PDF here</div>
+        <div class="mute small">or <label for="file">choose a file</label> (.pdf, .txt, .md)</div>
+        <input id="file" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain">
+        <div id="fname" class="small"></div>
+      </div>
+      <div style="display:grid;gap:10px">
+        <label for="paste" class="small mute">Or paste the paper's text</label>
+        <textarea id="paste" placeholder="Paste the full text of the paper here"></textarea>
+      </div>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <label for="depth" class="small mute">Depth</label>
+      <select id="depth" style="width:auto">
+        <option value="default">Standard (faster)</option>
+        <option value="complex">Deep (most careful, slower)</option>
+      </select>
+      <button id="go" class="pri">Build my guide</button>
+      <button id="stop" class="hide">Stop</button>
+      <button id="cancelnew">Close</button>
+    </div>
+    <div id="status" aria-live="polite"></div>
+  </div>
+</section>
+
+<main id="guide">
+  <nav id="nav" class="scroll" aria-label="Sections">
+    <a href="#map-s">Map</a><a href="#glance">At a glance</a><a href="#prime">Before you read</a><a href="#terms">Terms</a><a href="#walk">Walkthrough</a><a href="#evidence">Evidence</a><a href="#recall">Recall</a><a href="#review">Review plan</a><a href="#ask">Ask</a><a href="#method">Why it works</a>
+  </nav>
+
+  <section id="hero" class="band">
+    <div class="wrap grid">
+      <div>
+        <p id="sample" class="small mute hide">Sample guide, written by hand for a well-known paper. Use New paper to build your own.</p>
+        <h1 id="title">Loading</h1>
+        <div class="meta" id="meta"></div>
+        <p id="gist"></p>
+      </div>
+      <div>
+        <p id="eli"></p>
+        <div class="stats" id="stats"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="map-s" class="band" style="padding-top:8px">
+    <div class="wrap">
+      <h2>The whole paper on one page</h2>
+      <p class="lead">Look at the shape first: it gives every later detail a place to hang. Tap a node for its specifics.</p>
+      <div id="mapbox" class="scroll"><svg id="map" role="img" aria-label="Mind map of the paper"></svg></div>
+      <div id="mapdet" aria-live="polite"></div>
+      <div id="links"></div>
+    </div>
+  </section>
+
+  <section id="glance" class="band">
+    <div class="wrap">
+      <h2>The paper at a glance</h2>
+      <p class="lead">The questions an expert reviewer answers on a first pass: what it is, what it fixes, how, and when it holds.</p>
+      <div class="facts" id="facts"></div>
+    </div>
+  </section>
+
+  <section id="prime" class="band">
+    <div class="wrap">
+      <h2>Guess first, then read</h2>
+      <p class="lead">Trying to answer before you know the answer makes the real answer stick when you meet it. A wrong guess still helps.</p>
+      <div class="pq" id="pq"></div>
+    </div>
+  </section>
+
+  <section id="terms" class="band">
+    <div class="wrap">
+      <h2>Terms, in the order you need them</h2>
+      <p class="lead">Each term only relies on terms before it. Learning the words first frees your attention for the ideas.</p>
+      <div class="cards" id="gloss"></div>
+    </div>
+  </section>
+
+  <section id="walk" class="band">
+    <div class="wrap">
+      <h2>Walkthrough: each idea once, in full detail</h2>
+      <p class="lead" id="walklead">Read one part, answer its check question from memory, then move on.</p>
+      <div id="walkbar"><i></i></div>
+      <p class="small mute" id="walkprog"></p>
+      <div id="segs"></div>
+      <p class="small mute" id="trimmed"></p>
+    </div>
+  </section>
+
+  <section id="evidence" class="band">
+    <div class="wrap">
+      <h2>What the evidence shows</h2>
+      <p class="lead">The headline numbers, what they were compared against, and what the authors' own tests say about which parts matter.</p>
+      <div class="res" id="results"></div>
+      <div class="two">
+        <div><h3>What each part contributes</h3><div id="abl"></div></div>
+        <div><h3>Limits and open questions</h3><div id="lims"></div></div>
+      </div>
+      <div style="margin-top:28px">
+        <h3>Detail ledger: every concrete number</h3>
+        <p class="small mute">Nothing technical is dropped; it is all here, with where it appears in the paper.</p>
+        <input id="ledq" type="search" placeholder="Filter details" aria-label="Filter details">
+        <div class="scroll"><table class="stack" id="ledger"><thead><tr><th>Detail</th><th>Value</th><th>Where</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="recall" class="band">
+    <div class="wrap">
+      <h2>Lock it in: recall before you review</h2>
+      <p class="lead">Pulling knowledge out of memory strengthens it far more than reading it again. Do this right after the walkthrough.</p>
+      <h3>1. Write down everything you remember</h3>
+      <p class="small mute" id="explainback"></p>
+      <textarea id="recalltxt" placeholder="Write freely, without looking back. Bullet points are fine."></textarea>
+      <div class="row" style="margin:10px 0 4px"><button id="checkrec" class="pri">Check what I remembered</button><button id="showkp">Show the key points instead</button></div>
+      <div id="recfb" class="fb"></div>
+      <h3 style="margin-top:28px">2. Quiz</h3>
+      <p class="small mute" id="qscore"></p>
+      <div class="quiz" id="quiz"></div>
+      <h3 style="margin-top:28px">3. Flashcards</h3>
+      <div id="fc">
+        <div id="fcard" tabindex="0" role="button" aria-label="Flip card"></div>
+        <div class="row" style="margin-top:10px;justify-content:space-between">
+          <div class="row"><button id="fprev">Previous</button><button id="fflip">Flip</button><button id="fnext">Next</button></div>
+          <span class="small mute" id="fpos"></span>
+        </div>
+        <div class="row" style="margin-top:10px"><button id="fcopy">Copy for Anki</button><span id="fcopied" class="small mute"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="review" class="band">
+    <div class="wrap">
+      <h2>Review plan</h2>
+      <p class="lead">Spacing short reviews out over weeks keeps a single read from fading. Each review takes about 10 minutes: free recall, then the flashcards.</p>
+      <div class="sched" id="sched"></div>
+      <div class="two">
+        <div><h3>Connect it to what you know</h3><ul class="plain" id="conn"></ul></div>
+        <div><h3>Questions to think about next</h3><ul class="plain" id="openq"></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ask" class="band">
+    <div class="wrap">
+      <h2>Ask about the paper</h2>
+      <p class="lead">Ask why something works, for a different analogy, or how a part compares with something you know. Answers come from the paper's own text.</p>
+      <div id="chat"></div>
+      <div class="row" style="max-width:860px"><input id="askq" placeholder="Why does masking keep training the same as generation?" style="flex:1 1 260px"><button id="askgo" class="pri">Ask</button></div>
+      <p class="small mute" id="askstate"></p>
+    </div>
+  </section>
+
+  <section id="method" class="band">
+    <div class="wrap">
+      <details class="sci">
+        <summary>Why this layout works: the learning science</summary>
+        <ul>
+          <li><b>Map first (advance organiser, concept maps).</b> Seeing the structure before the details gives new facts a place to attach. Studying concept maps beats studying text alone in meta-analyses (<a href="https://www.sfu.ca/~jcnesbit/research/nesbitadesope2006.htm">Nesbit &amp; Adesope 2006</a>; <a href="https://link.springer.com/doi/10.1007/s10648-017-9403-9">Schroeder et al. 2018</a>).</li>
+          <li><b>Guess first (pretesting).</b> Answering questions before studying improves memory for those answers, even when the guesses are wrong (<a href="https://link.springer.com/doi/10.1007/s10648-023-09814-5">Pan &amp; Carpenter 2023</a>).</li>
+          <li><b>Terms before ideas (pre-training) and each idea once (redundancy and coherence).</b> Repeated and extra material costs working memory and lowers learning; learning key terms first frees capacity for the mechanism (<a href="https://www.cambridge.org/core/books/cambridge-handbook-of-multimedia-learning/redundancy-principle-in-multimedia-learning/1CB52515DB655365BDBEBD85FEFD680A">Cambridge Handbook of Multimedia Learning</a>).</li>
+          <li><b>Small parts with a why (segmenting, elaborative interrogation, analogies).</b> Explaining why a step works and tying it to something familiar improves understanding and transfer (<a href="https://www.doi.org/10.3389/feduc.2021.581216">Donoghue &amp; Hattie 2021 meta-analysis</a>).</li>
+          <li><b>Words plus pictures (dual coding).</b> Pairing the verbal walkthrough with the map gives two routes back to the same idea (<a href="https://link.springer.com/article/10.1186/s41235-017-0087-y">Weinstein, Madan &amp; Sumeracki 2018</a>).</li>
+          <li><b>Recall, quiz and flashcards (retrieval practice) on a schedule (spaced practice).</b> These are the two techniques rated highest for durable learning; highlighting and re-reading rate lowest (<a href="https://www.schreyerinstitute.psu.edu/pdf/SixStrategiesEffectiveLearning.YanaWeinstein.2017.pdf">Six strategies for effective learning</a>).</li>
+          <li><b>Read like a reviewer (Keshav's three passes).</b> The top of the guide answers the first-pass questions: category, context, correctness, contributions (<a href="https://www.cs.princeton.edu/courses/archive/fall18/cos561/papers/HowToRead05.pdf">Keshav, How to Read a Paper</a>).</li>
+        </ul>
+        <p class="mute small">An honest note: no method makes everything stick from one read. One active read with this guide gets you much further than several passive reads, and the 4 short reviews make it last.</p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="example.js"></script>
+<script src="app.js"></script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

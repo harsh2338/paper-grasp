@@ -428,19 +428,17 @@ const parseJSON = txt => {
   throw { code: "invalid_json", text: t };
 };
 const toTurns = input => typeof input === "string" ? [{ role: "user", content: input }] : input;
-async function callGemini(input, json, signal) {
+async function callGemini(input, json, signal, model) {
   const c = cfg();
-  if (!c.gkey) throw { code: "no_key" };
-  if (!c.gmodel) throw { code: "no_model" };
   const turns = toTurns(input).map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
-  const send = jsonMode => fetch(`https://generativelanguage.googleapis.com/v1beta/${c.gmodel}:generateContent`, {
+  const send = jsonMode => fetch(`https://generativelanguage.googleapis.com/v1beta/${model}:generateContent`, {
     method: "POST", signal, headers: { "Content-Type": "application/json", "x-goog-api-key": c.gkey },
     body: JSON.stringify({ contents: turns, ...(jsonMode ? { generationConfig: { responseMimeType: "application/json" } } : {}) })
   });
   let r = await send(json), d = await r.json().catch(() => ({}));
   // Some models (e.g. Gemma) have no JSON mode: ask again without it; the prompt already demands JSON.
   if (json && r.status === 400 && /json mode|response_?mime_?type|mime type/i.test(d.error?.message || "")) { r = await send(false); d = await r.json().catch(() => ({})); }
-  if (!r.ok) throw { code: r.status === 429 ? "rate_limited" : "provider", message: d.error?.message || "Gemini returned " + r.status };
+  if (!r.ok) throw { code: r.status === 429 ? "rate_limited" : "provider", status: r.status, message: d.error?.message || "Gemini returned " + r.status };
   const cand = d.candidates?.[0];
   const text = (cand?.content?.parts || []).map(p => p.text || "").join("");
   if (!text) throw { code: cand?.finishReason === "SAFETY" ? "refused" : "empty_completion" };
@@ -455,10 +453,53 @@ const score = m => {
   return v * 10 + (/^gemini/i.test(n) ? 5 : 0) + (/flash/i.test(n) && !/lite/i.test(n) ? 4 : /lite/i.test(n) ? 1 : /pro/i.test(n) ? 2 : 0)
     - (/preview|exp/i.test(n) ? 3 : 0) - (/-\d{3}$|latest/i.test(n) ? 0.5 : 0);
 };
+// ---- recovering from a busy or rate-limited model ----
+const nap = (ms, signal) => new Promise((ok, no) => {
+  const t = setTimeout(ok, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(t); no(Object.assign(new Error("aborted"), { name: "AbortError" })); }, { once: true });
+});
+const isBusy = e => [500, 502, 503, 504].includes(e?.status) || /high demand|overloaded|unavailable|try again later|internal error/i.test(e?.message || "");
+const isPerMinute = e => e?.status === 429 && /per.?minute|retry in|rpm|tpm/i.test(e?.message || "") && !/per.?day|daily|rpd/i.test(e?.message || "");
+const niceName = m => String(m).replace("models/", "");
+async function fallbackModels(signal) {
+  let list = store.get("pg.gmodels", null);
+  if (!Array.isArray(list)) {
+    try {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { signal, headers: { "x-goog-api-key": cfg().gkey } });
+      const ok = arr((await r.json()).models).filter(goodModel).sort((a, b) => score(b) - score(a));
+      list = ok.map(m => m.name).slice(0, 6); store.set("pg.gmodels", list);
+    } catch (e) { if (e?.name === "AbortError") throw e; list = []; }
+  }
+  return list;
+}
+// Try the chosen model; if Google says it is busy, wait and retry, then move on to the next best free model.
+async function geminiWithRetry(input, json, signal, onRetry) {
+  const c = cfg();
+  if (!c.gkey) throw { code: "no_key" };
+  if (!c.gmodel) throw { code: "no_model" };
+  const models = [c.gmodel, ...(await fallbackModels(signal)).filter(m => m !== c.gmodel && !/pro/i.test(m))].slice(0, 4);
+  let last;
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i];
+    if (i) onRetry?.(`${niceName(models[i - 1])} is busy, switching to ${niceName(m)}...`);
+    for (const wait of [0, 6000, 15000]) {
+      if (wait) { onRetry?.(`${niceName(m)} is busy, trying again in ${wait / 1000} s...`); await nap(wait, signal); }
+      try { const res = await callGemini(input, json, signal, m); res.model = m; return res; }
+      catch (e) {
+        if (e?.name === "AbortError") throw e;
+        last = e;
+        if (isPerMinute(e) && wait === 0) { onRetry?.("Hit the per-minute limit, waiting 30 s..."); await nap(30000, signal); continue; }
+        if (!isBusy(e)) break; // daily quota or model-specific error: go to the next model
+      }
+    }
+    if (last && !isBusy(last) && last.status !== 429 && last.status !== 404 && last.status !== 403) throw last; // e.g. bad key or refused text
+  }
+  throw last?.status === 429 || isBusy(last) ? { code: "rate_limited", message: last.message } : last;
+}
 function freeSample() {
   const run = async (input, opts = {}, json) => {
     try {
-      const res = await callGemini(input, json, opts.signal);
+      const res = await geminiWithRetry(input, json, opts.signal, opts.onRetry);
       opts.onText?.({ text: res.text, delta: res.text });
       return res;
     } catch (e) { if (e?.name === "AbortError") throw { code: "cancelled" }; throw e; }
@@ -497,6 +538,7 @@ function initSettings() {
       if (!r.ok) throw new Error(d.error?.message || "Key not accepted");
       const ok = arr(d.models).filter(goodModel);
       ok.sort((a, b) => score(b) - score(a));
+      store.set("pg.gmodels", ok.map(m => m.name).slice(0, 6));
       opt("gmodel", ok.map(m => ({ id: m.name, name: (m.displayName || m.name) + (m.inputTokenLimit ? ` (${Math.round(m.inputTokenLimit / 1000)}k context)` : "") })), cfg().gmodel || ok[0]?.name);
       save();
       $("gstate").textContent = ok.length ? `Key works. Picked ${ok[0].displayName || ok[0].name.replace("models/", "")}, the newest Flash model, which suits this best. If a build says you're over the free quota, pick another Flash model.` : "Your key works, but no suitable text model was found for it.";
@@ -507,7 +549,7 @@ function initSettings() {
 const FAIL = {
   not_granted: "Claude access wasn't allowed for this page, so a guide can't be built here.",
   sampling_disabled: "Claude isn't available for this account.",
-  rate_limited: "You've hit a usage limit. Wait a little, then press Try again.",
+  rate_limited: IN_CLAUDE ? "You've hit a usage limit. Wait a little, then press Try again." : "All the free Gemini models are busy or at today's free limit. Wait a few minutes, then press Try this part again; the finished parts are kept.",
   prompt_too_large: "The paper is too long for one request. Try pasting the main sections only.",
   invalid_json: "The answer came back incomplete. Press Try again; Deep mode can help for long papers.",
   refused: "The model declined this text.",
@@ -534,7 +576,8 @@ async function runPart(g, part) {
   try {
     const val = await s.json(PROMPTS[part] + paperBlock(g, text), {
       modelTier: g.depth || "default", signal: ctl.signal,
-      onText: ({ text: t }) => setStep(part, "run", `${LABEL[part]}: writing (${(t.length / 1000).toFixed(1)}k characters)`)
+      onText: ({ text: t }) => setStep(part, "run", `${LABEL[part]}: writing (${(t.length / 1000).toFixed(1)}k characters)`),
+      onRetry: msg => setStep(part, "run", `${LABEL[part]}: ${msg}`)
     });
     if (!val || typeof val !== "object") throw { code: "invalid_json" };
     g[part] = val;
